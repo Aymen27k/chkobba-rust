@@ -3,6 +3,7 @@ mod cpu;
 mod stats;
 mod audio;
 mod ui;
+mod multiplayer;
 use card::{Rank, Suit, Card};
 use stats::{GameStats, save_stats, load_stats};
 use strum::IntoEnumIterator;
@@ -10,13 +11,8 @@ use rand::{self, Rng, seq::SliceRandom};
 use rand::prelude::*;
 use colored::*;
 use audio::play_sound;
-use crossterm::event::{self, Event, KeyCode};
-use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
-use std::io::{self, Write};
 use itertools::Itertools;
-
-use crate::cpu::Difficulty::{self, Easy};
-use crate::cpu::Difficulty::Hard;
+use crate::cpu::Difficulty::{self};
 
 
 fn draw_cards(deck: &mut Vec<Card>, num_card: usize ) -> Vec<Card> {
@@ -28,41 +24,6 @@ fn draw_cards(deck: &mut Vec<Card>, num_card: usize ) -> Vec<Card> {
     }
     disposal_cards
 }
-
-fn validate_input(player_hand: &[Card]) -> usize {
-
-    let card_index: usize = loop {
-    println!("Which card to drop? (1-{})", player_hand.len());
-    
-    let mut input = String::new();
-    io::stdin()
-        .read_line(&mut input)
-        .expect("Failed to read line from terminal");
-
-    // 1. Try to parse the trimmed string into a number
-    match input.trim().parse::<usize>() {
-        // 2. If it successfully parsed into a number...
-        Ok(num) => {
-            // 3. Check if the number actually matches a card in their hand
-            if num >= 1 && num <= player_hand.len() {
-                break num; // Success! Break the loop and return the number
-            } else {
-                println!("Invalid choice! Please pick a number between 1 and {}.", player_hand.len());
-            }
-        }
-        // 4. If they typed a letter or typo...
-        Err(_) => {
-            println!("That's not a number! Please enter a valid number.");
-        }
-    }
-    // Loop repeats automatically if we didn't hit the 'break' statement!
-};
-
-// Now you can safely do your index adjustment out here!
-let real_index = card_index - 1;
-real_index
-}
-
 
 /// Finds ALL valid combinations of table card indices that sum up to `target_value`.
 fn find_all_captures(table: &[Card], target_value: usize) -> Vec<Vec<usize>> {
@@ -90,37 +51,49 @@ fn process_turn(
     won_cards: &mut Vec<Card>, 
     player_name: &str, 
     is_human: bool,
-    cpu_chosen_indices: Option<Vec<usize>>, // 👈 Replaces hardcoded 0s for CPU
-) -> bool {
+    cpu_chosen_indices: Option<Vec<usize>>,
+) -> (bool, String) {
+    let mut log = String::new();
     let target = dropped_card.rank.value();
 
-    // 🤖 If CPU is playing, use its pre-evaluated AI choice directly!
+    // 🤖 If CPU is playing...
     if !is_human {
         if let Some(mut chosen_indices) = cpu_chosen_indices {
-            // Sort in descending order to safely remove from table without index shift bugs
             chosen_indices.sort_by(|a, b| b.cmp(a));
 
-            if chosen_indices.len() == 1 {
-                print!("Direct match! {} captured ", player_name);
+            let prefix = if chosen_indices.len() == 1 {
+                format!("Direct match! {} captured ", player_name)
             } else {
-                print!("{} chose combo! Captured ", player_name);
-            }
+                format!("{} chose combo! Captured ", player_name)
+            };
+            log.push_str(&prefix);
+            print!("{}", prefix);
 
             for &idx in &chosen_indices {
                 let card = table.remove(idx);
-                print!("{} ", card.format_card());
+                let card_str = format!("{} ", card.format_card());
+                log.push_str(&card_str);
+                print!("{}", card_str);
                 won_cards.push(card);
             }
-            println!("with {}", dropped_card.format_card());
             
+            let suffix = format!("with {}\n", dropped_card.format_card());
+            log.push_str(&suffix);
+            print!("{}", suffix);
+
             won_cards.push(dropped_card);
-            println!("{} total captured cards: {}", player_name, won_cards.len());
-            return true;
+            
+            let total_str = format!("{} total captured cards: {}\n", player_name, won_cards.len());
+            log.push_str(&total_str);
+            println!("{}", total_str.trim_end());
+
+            return (true, log);
         } else {
-            // No matches -> Card dropped to table
-            println!("No match for {}. {} played to the table.", dropped_card.format_card(), player_name);
+            let msg = format!("No match for {}. {} played to the table.\n", dropped_card.format_card(), player_name);
+            print!("{}", msg);
+            log.push_str(&msg);
             table.push(dropped_card);
-            return false;
+            return (false, log);
         }
     }
 
@@ -128,9 +101,11 @@ fn process_turn(
     let captures = find_all_captures(table, target);
 
     if captures.is_empty() {
-        println!("No match for {}. {} played to the table.", dropped_card.format_card(), player_name);
+        let empty_capture_msg = format!("No match for {}. {} played to the table.\n", dropped_card.format_card(), player_name);
+        print!("{}", empty_capture_msg);
+        log.push_str(&empty_capture_msg);
         table.push(dropped_card);
-        false
+        return (false, empty_capture_msg);
     } else {
         let single_card_captures: Vec<Vec<usize>> = captures
             .iter()
@@ -148,52 +123,85 @@ fn process_turn(
             let mut chosen_indices = single_card_captures[choice_idx].clone();
             chosen_indices.sort_by(|a, b| b.cmp(a));
 
-            print!("Direct match! {} captured ", player_name);
+            let mut log_msg = format!("Direct match! {} captured ", player_name);
+            print!("{}", log_msg);
+
             for &idx in &chosen_indices {
                 let card = table.remove(idx);
-                print!("{} ", card.format_card());
+                let card_str = format!("{} ", card.format_card());
+                print!("{}", card_str);
+                log_msg.push_str(&card_str); // ✨ Keeps the network log complete for the Guest!
                 won_cards.push(card);
             }
-            println!("with {}", dropped_card.format_card());
+            
+            let suffix = format!("with {}\n", dropped_card.format_card());
+            print!("{}", suffix);
+            log_msg.push_str(&suffix);
             
             won_cards.push(dropped_card);
-            println!("{} total captured cards: {}", player_name, won_cards.len());
-            return true;
+            
+            let total_msg = format!("{} total captured cards: {}\n", player_name, won_cards.len());
+            print!("{}", total_msg);
+            log_msg.push_str(&total_msg);
+            
+            return (true, log_msg);
         }
 
         if captures.len() == 1 {
             let mut chosen_indices = captures[0].clone();
             chosen_indices.sort_by(|a, b| b.cmp(a));
 
+            let mut log_msg = format!("Combo match! {} captured ", player_name);
             print!("Combo match! {} captured ", player_name);
+
             for &idx in &chosen_indices {
                 let card = table.remove(idx);
-                print!("{} ", card.format_card());
+                let card_str = format!("{} ", card.format_card());
+                print!("{}", card_str);
+                log_msg.push_str(&card_str);
                 won_cards.push(card);
             }
-            println!("with {}", dropped_card.format_card());
+            
+            let suffix = format!("with {}\n", dropped_card.format_card());
+            print!("{}", suffix);
+            log_msg.push_str(&suffix);
             
             won_cards.push(dropped_card);
-            println!("{} total captured cards: {}", player_name, won_cards.len());
-            true
-        } else {
-            let choice_idx = ui::select_capture_with_arrows(&captures, table, &dropped_card);
-            let mut chosen_indices = captures[choice_idx].clone();
-            chosen_indices.sort_by(|a, b| b.cmp(a));
+            
+            let total_msg = format!("{} total captured cards: {}\n", player_name, won_cards.len());
+            print!("{}", total_msg);
+            log_msg.push_str(&total_msg);
 
-            print!("{} chose combo! Captured ", player_name);
-            for &idx in &chosen_indices {
-                let card = table.remove(idx);
-                print!("{} ", card.format_card());
-                won_cards.push(card);
+            return (true, log_msg);
+        }   else {
+                let choice_idx = ui::select_capture_with_arrows(&captures, table, &dropped_card);
+                let mut chosen_indices = captures[choice_idx].clone();
+                chosen_indices.sort_by(|a, b| b.cmp(a));
+
+                let mut log_msg = format!("{} chose combo! Captured ", player_name);
+                print!("{} chose combo! Captured ", player_name);
+
+                for &idx in &chosen_indices {
+                    let card = table.remove(idx);
+                    let card_str = format!("{} ", card.format_card());
+                    print!("{}", card_str);
+                    log_msg.push_str(&card_str);
+                    won_cards.push(card);
+                }
+                
+                let suffix = format!("with {}\n", dropped_card.format_card());
+                print!("{}", suffix);
+                log_msg.push_str(&suffix);
+
+                won_cards.push(dropped_card);
+                
+                let total_msg = format!("{} total captured cards: {}\n", player_name, won_cards.len());
+                print!("{}", total_msg);
+                log_msg.push_str(&total_msg);
+
+                return (true, log_msg);
             }
-            println!("with {}", dropped_card.format_card());
-
-            won_cards.push(dropped_card);
-            println!("{} total captured cards: {}", player_name, won_cards.len());
-            true
         }
-    }
 }
 fn pick_initial_dealer() -> GameEntity {
     let mut rng = rand::rng();
@@ -266,6 +274,7 @@ fn main() {
     let mut total_matches_played = 0;
     let mut keep_playing = true;
     let mut current_dealer = pick_initial_dealer();
+    
     /* Sound Backing */
     const SHUFFLE_SOUND: &[u8] = include_bytes!("../assets/shuffle.mp3");
     const NICE_CHKOBBA_SOUND: &[u8] = include_bytes!("../assets/nice_chkobba.mp3");
@@ -274,479 +283,414 @@ fn main() {
     const LOSS_SOUND: &[u8] = include_bytes!("../assets/lost_game.mp3");
     const TABLE_SLAM_SOUND: &[u8] = include_bytes!("../assets/table_slam.mp3");
 
-
-    while keep_playing {
-
-    let mut deck = vec![];
-    let mut rng: ThreadRng = rand::rng();
-    let mut table: Vec<Card> = vec![];
-    let mut player_hand: Vec<Card> = vec![];
-    let mut cpu_hand: Vec<Card> = vec![];
-    let mut player_won_cards: Vec<Card> = vec![];
-    let mut cpu_won_cards: Vec<Card> = vec![];
-    let mut game_over = false;
-    let mut last_capture: Option<GameEntity> = None;
-    let mut player_chkobbas = 0;
-    let mut cpu_chkobbas = 0;
-    let mut round_number = 0;
-    let mut game_stats = load_stats();
-    let win_rate = game_stats.win_percentage();
-
-    
-    /*// --- TEST LAB: HARDCODED CARDS ---
-    // Manually build a table to test specific scenarios
-    table = vec![
-        Card { suit: Suit::Spades, rank: Rank::Five },
-        Card { suit: Suit::Hearts, rank: Rank::Five },
-        Card { suit: Suit::Diamonds, rank: Rank::Five },
-        Card { suit: Suit::Diamonds, rank: Rank::Ace },
-
-    ];
-
-    // Manually build your player hand
-    player_hand = vec![
-        Card { suit: Suit::Clubs, rank: Rank::Six },
-        Card { suit: Suit::Diamonds, rank: Rank::King },
-        Card { suit: Suit::Spades, rank: Rank::Seven }
-    ];*/
-    /*cpu_hand = vec![
-        Card { suit: Suit::Clubs, rank: Rank::Queen },
-        Card { suit: Suit::Diamonds, rank: Rank::Six },
-        Card { suit: Suit::Spades, rank: Rank::Seven },
-        Card { suit: Suit::Clubs, rank: Rank::Seven }
-    ];*/
-    // ---------------------------------
     println!("{}", "=================================".red());
     println!("{}", "       WELCOME TO CHKOBBA!       ".yellow().bold().on_red());
     println!("{}", "=================================".red());
 
-    // Load historical stats from JSON file
-    if game_stats.total_games > 0 {
-        println!("💾 Historical Stats Loaded! Total Matches Played: {}, Player Wins: {}, CPU Wins: {}", 
-                 game_stats.total_games, game_stats.player_wins, game_stats.cpu_wins);
-        println!("🏆 Player Win Percentage: {:.1}%", win_rate);
-        if win_rate >= 60.0 {
-            println!("{}", "🔥 Status: Absolute Chkobba Legend! The CPU fears you. 🔥".green());
-        } else if win_rate >= 50.0 {
-            println!("{}", "📈 Status: Holding your ground! You're beating the machine.".cyan());
-        } else {
-            println!("{}", "📉 Status: The CPU is dominating you. Time to lock in! 🤖".red());
-        }
-    } else {
-        println!("💾 No historical stats found. Starting fresh!");
-    }
+    // 1. Show the main menu first thing when the app launches
+    let choice = ui::show_main_menu();
 
-    // 🤖 DYNAMIC DIFFICULTY ADJUSTMENT (DDA)
-    // Default to Easy, but switch to Hard if the player is dominating over a sample size of games
-    let display_win_rate = (win_rate * 10.0).round() / 10.0;
+    match choice {
+        ui::GameMode::VsCpu => {
+            // 2. ALL YOUR EXISTING GAME LOGIC GOES INSIDE HERE 👇
+            while keep_playing {
+                let mut deck = vec![];
+                let mut rng: ThreadRng = rand::rng();
+                let mut table: Vec<Card> = vec![];
+                let mut player_hand: Vec<Card> = vec![];
+                let mut cpu_hand: Vec<Card> = vec![];
+                let mut player_won_cards: Vec<Card> = vec![];
+                let mut cpu_won_cards: Vec<Card> = vec![];
+                let mut game_over = false;
+                let mut last_capture: Option<GameEntity> = None;
+                let mut player_chkobbas = 0;
+                let mut cpu_chkobbas = 0;
+                let mut round_number = 0;
+                let mut game_stats = load_stats();
+                let win_rate = game_stats.win_percentage();
 
-    let current_difficulty = if game_stats.total_games >= 5 && display_win_rate >= 65.0 {
-        Difficulty::Hard
-    } else {
-        Difficulty::Easy
-    };
-
-    // Difficulty Print
-    println!("Starting Chkobba on {:?} mode!", current_difficulty);
-
-    //  Dealer printing
-    if total_matches_played == 0 {
-        println!(
-            "\n🎲 The RNG gods have spoken! {} will deal first!", 
-            match current_dealer {
-                GameEntity::Player => "👤 You (Player)",
-                GameEntity::Cpu => "🤖 CPU"
-            }
-        );
-    } else {
-        println!(
-            "\n👑 Match {}: {} is the Dealer!", 
-            total_matches_played + 1, // +1 because 1 game played means we are starting match 2!
-            match current_dealer {
-                GameEntity::Player => "👤 Player",
-                GameEntity::Cpu => "🤖 CPU"
-            }
-        );
-    }
-        
-    
-    // Creating the deck from both Suits and Ranks
-    for s in Suit::iter() {
-        for r in Rank::iter() {
-            let new_card = Card {
-                suit: s,
-                rank: r,
-            };
-            deck.push(new_card);
-        }
-        
-
-
-    }
-    // In your initialization section
-    play_sound(SHUFFLE_SOUND);
-    deck.shuffle(&mut rng);
-    while !game_over {
-        let mut round_over = false;
-        println!("Deck : {:?}", &deck.len());
-        // Initial table setup - Draw 1 card for the cut
-        if round_number == 0 {
-            let mut drawn_list = draw_cards(&mut deck, 1);
-            let first_card = drawn_list.remove(0); 
-            let mut keep_card = false;
-
-                match current_dealer {
-                    GameEntity::Cpu => {
-                        // Player gets to choose, so the player HAS to see it!
-                        println!("The cut card drawn is: {}", first_card.format_card());
-                        loop {
-                            println!("Do you want to keep this card in your hand? (y/n)");
-                            let mut input = String::new();
-                            std::io::stdin().read_line(&mut input).unwrap();
-                            let trimmed = input.trim().to_lowercase();
-
-                            if trimmed == "y" {
-                                keep_card = true;
-                                break;
-                            } else if trimmed == "n" {
-                                keep_card = false;
-                                break;
-                            } else {
-                                println!("❌ Invalid input. Please enter exactly 'y' or 'n'.");
-                            }
-                        }
+                // Load historical stats from JSON file
+                if game_stats.total_games > 0 {
+                    println!("💾 Historical Stats Loaded! Total Matches Played: {}, Player Wins: {}, CPU Wins: {}", 
+                             game_stats.total_games, game_stats.player_wins, game_stats.cpu_wins);
+                    println!("🏆 Player Win Percentage: {:.1}%", win_rate);
+                    if win_rate >= 60.0 {
+                        println!("{}", "🔥 Status: Absolute Chkobba Legend! The CPU fears you. 🔥".green());
+                    } else if win_rate >= 50.0 {
+                        println!("{}", "📈 Status: Holding your ground! You're beating the machine.".cyan());
+                    } else {
+                        println!("{}", "📉 Status: The CPU is dominating you. Time to lock in! 🤖".red());
                     }
-                    GameEntity::Player => {
-                        // CPU gets to choose! Keep the card identity hidden from the player log.
-                        if cpu::evaluate_blind_cut_card(&first_card) {
-                            println!("🤖 CPU cuts a card, smiles, and slips it secretly into its hand!");
-                            keep_card = true;
-                        } else {
-                            println!("🤖 CPU decides: No thanks, put it on the table.");
-                            keep_card = false;
-                        }
-                    }
-                }
-            
-
-            // Execute the decision cleanly based on the boolean state
-            if keep_card {
-                if current_dealer == GameEntity::Cpu {
-                    player_hand.push(first_card);
                 } else {
-                    cpu_hand.push(first_card);
+                    println!("💾 No historical stats found. Starting fresh!");
                 }
-                table = draw_cards(&mut deck, 4);
-            } else {
-                println!("The card goes face up on the table: {}", first_card.format_card());
-                table.push(first_card);
-                table.extend(draw_cards(&mut deck, 3));
-            }
-        }
-        // Setting up hands and table cards:
-        if player_hand.is_empty() {
-             player_hand = draw_cards(&mut deck, 3);
-        } else {
-            let extra_cards = draw_cards(&mut deck, 2);
-            player_hand.extend(extra_cards);
-        }
-        if cpu_hand.is_empty() {
-            cpu_hand = draw_cards(&mut deck, 3);
-        } else {
-            let extra_cards = draw_cards(&mut deck, 2);
-            cpu_hand.extend(extra_cards);      
-        }    
-        
-        round_number += 1;
-        // Inside your main game loop when a new round starts
-        println!("\n{}", format!("--- ROUND {} ---", round_number).blue().bold());
 
-/* ------------------ Game Loop ------------------ */
-    // If Player dealt, CPU goes first. If CPU dealt, Player goes first.
-    let mut current_turn = if current_dealer == GameEntity::Player {
-        GameEntity::Cpu
-    } else {
-        GameEntity::Player
-    };
-
-    while !round_over {        
-        let display_table = table   
-            .iter()
-            .map(|card| card.format_card())
-            .join(" ");
-        println!("We have on the table: {}", display_table);
-        println!("{}","=======================================================".dimmed());
-        
-        // 🎯 EXECUTE DYNAMIC TURN BRANCH
-        match current_turn {
-            GameEntity::Player => {
-            if !player_hand.is_empty() {
-                println!("{}", "--- PLAYER TURN ---".green().bold());
-                
-                /* 💡 COMMENTED OUT OLD METHOD FOR BACKUP:
-                let display_player_hand = player_hand
-                    .iter()
-                    .map(|card| card.format_card())
-                    .join(" ");
-                println!("We have on the player_hand: {}", display_player_hand);
-                */
-
-                let real_index = if player_hand.len() == 1 && table.is_empty(){
-                    println!("\n[Auto-Play] Table is empty! Automatically dropping your last card.");
-                    0
+                // 🤖 DYNAMIC DIFFICULTY ADJUSTMENT (DDA)
+                let display_win_rate = (win_rate * 10.0).round() / 10.0;
+                let current_difficulty = if game_stats.total_games >= 5 && display_win_rate >= 65.0 {
+                    Difficulty::Hard
                 } else {
-                    // 🎯 NEW INTERACTIVE MENU
-                    ui::select_card_with_arrows(&player_hand)
-                    
-                    // 💡 COMMENTED OUT OLD VALIDATION FALLBACK:
-                    // validate_input(&player_hand)
+                    Difficulty::Easy
                 };
 
-                let dropped_card = player_hand.remove(real_index);
-                let captured = process_turn(dropped_card, &mut table, &mut player_won_cards, "Player", true, None);
-                
-                if captured {
-                    last_capture = Some(GameEntity::Player);
-                    // 🔊 Play a random variation sound
-                    play_random_capture_sound(&mut rng);
-                    if table.is_empty() {
-                        println!("{}", "💥 Chkobba! Player cleared the table and gets a bonus point! 💥".yellow().bold().on_black());
-                        player_chkobbas += 1;
-                        play_sound(NICE_CHKOBBA_SOUND);
+                println!("Starting Chkobba on {:?} mode!", current_difficulty);
+
+                if total_matches_played == 0 {
+                    println!(
+                        "\n🎲 The RNG gods have spoken! {} will deal first!", 
+                        match current_dealer {
+                            GameEntity::Player => "👤 You (Player)",
+                            GameEntity::Cpu => "🤖 CPU"
+                        }
+                    );
+                } else {
+                    println!(
+                        "\n👑 Match {}: {} is the Dealer!", 
+                        total_matches_played + 1,
+                        match current_dealer {
+                            GameEntity::Player => "👤 Player",
+                            GameEntity::Cpu => "🤖 CPU"
+                        }
+                    );
+                }
+                    
+                for s in Suit::iter() {
+                    for r in Rank::iter() {
+                        let new_card = Card { suit: s, rank: r };
+                        deck.push(new_card);
                     }
                 }
-            }
-            println!("{}","=======================================================".dimmed());
-            // 🏁 Pass baton to CPU
-            current_turn = GameEntity::Cpu;
-        }
-            GameEntity::Cpu => {
-                // Only run CPU turn if it actually has cards!
-                if !cpu_hand.is_empty() {
-                    println!("{}","--- CPU TURN ---".yellow().bold());
 
+                play_sound(SHUFFLE_SOUND);
+                deck.shuffle(&mut rng);
 
-                    /*// Debugging logs to visualize CPU hand before decision
-                    let display_cpu_hand = cpu_hand
-                        .iter()
-                        .map(|card| card.format_card())
-                        .join(" ");
-                    println!("We have on the cpu_hand: {}", display_cpu_hand);*/
-                    
-                    let (best_move_index, cpu_capture) = cpu::choose_best_move(&cpu_hand, &table, current_difficulty);
-                    let cpu_dropped_card = cpu_hand.remove(best_move_index);
-                    println!("CPU decides to play: {}", cpu_dropped_card.format_card());
-                    
-                    let cpu_indices = cpu_capture.map(|cap| cap.to_indices());
-                    let captured = process_turn(cpu_dropped_card, &mut table, &mut cpu_won_cards, "CPU", false, cpu_indices);
-                    if captured {
-                        last_capture = Some(GameEntity::Cpu);
-                        // 🔊 Play a random variation sound
-                        play_random_capture_sound(&mut rng);
-                        if table.is_empty() {
-                            println!("{}", "💥 Chkobba! CPU cleared the table and gets a bonus point! 💥".yellow().bold().on_black());
-                            cpu_chkobbas += 1;
-                            play_sound(TABLE_SLAM_SOUND);
+                while !game_over {
+                    let mut round_over = false;
+                    println!("Deck : {:?}", &deck.len());
+
+                    if round_number == 0 {
+                        let mut drawn_list = draw_cards(&mut deck, 1);
+                        let first_card = drawn_list.remove(0); 
+                        let mut keep_card = false;
+
+                        match current_dealer {
+                            GameEntity::Cpu => {
+                                println!("The cut card drawn is: {}", first_card.format_card());
+                                loop {
+                                    println!("Do you want to keep this card in your hand? (y/n)");
+                                    let mut input = String::new();
+                                    std::io::stdin().read_line(&mut input).unwrap();
+                                    let trimmed = input.trim().to_lowercase();
+
+                                    if trimmed == "y" {
+                                        keep_card = true;
+                                        break;
+                                    } else if trimmed == "n" {
+                                        keep_card = false;
+                                        break;
+                                    } else {
+                                        println!("❌ Invalid input. Please enter exactly 'y' or 'n'.");
+                                    }
+                                }
+                            }
+                            GameEntity::Player => {
+                                if cpu::evaluate_blind_cut_card(&first_card) {
+                                    println!("🤖 CPU cuts a card, smiles, and slips it secretly into its hand!");
+                                    keep_card = true;
+                                } else {
+                                    println!("🤖 CPU decides: No thanks, put it on the table.");
+                                    keep_card = false;
+                                }
+                            }
+                        }
+
+                        if keep_card {
+                            if current_dealer == GameEntity::Cpu {
+                                player_hand.push(first_card);
+                            } else {
+                                cpu_hand.push(first_card);
+                            }
+                            table = draw_cards(&mut deck, 4);
+                        } else {
+                            println!("The card goes face up on the table: {}", first_card.format_card());
+                            table.push(first_card);
+                            table.extend(draw_cards(&mut deck, 3));
                         }
                     }
+
+                    if player_hand.is_empty() {
+                         player_hand = draw_cards(&mut deck, 3);
+                    } else {
+                        let extra_cards = draw_cards(&mut deck, 2);
+                        player_hand.extend(extra_cards);
+                    }
+                    if cpu_hand.is_empty() {
+                        cpu_hand = draw_cards(&mut deck, 3);
+                    } else {
+                        let extra_cards = draw_cards(&mut deck, 2);
+                        cpu_hand.extend(extra_cards);      
+                    }    
+                    
+                    round_number += 1;
+                    println!("\n{}", format!("--- ROUND {} ---", round_number).blue().bold());
+
+                    let mut current_turn = if current_dealer == GameEntity::Player {
+                        GameEntity::Cpu
+                    } else {
+                        GameEntity::Player
+                    };
+
+                    while !round_over {        
+                        let display_table = table.iter().map(|card| card.format_card()).join(" ");
+                        println!("We have on the table: {}", display_table);
+                        println!("{}","=======================================================".dimmed());
+                        
+                        match current_turn {
+                            GameEntity::Player => {
+                                if !player_hand.is_empty() {
+                                    println!("{}", "--- PLAYER TURN ---".green().bold());
+                                    
+                                    let real_index = if player_hand.len() == 1 && table.is_empty() {
+                                        println!("\n[Auto-Play] Table is empty! Automatically dropping your last card.");
+                                        0
+                                    } else {
+                                        ui::select_card_with_arrows(&player_hand)
+                                    };
+
+                                    let dropped_card = player_hand.remove(real_index);
+                                    let (captured, _) = process_turn(dropped_card, &mut table, &mut player_won_cards, "Player", true, None);
+                                    
+                                    if captured {
+                                        last_capture = Some(GameEntity::Player);
+                                        play_random_capture_sound(&mut rng);
+                                        if table.is_empty() {
+                                            println!("{}", "💥 Chkobba! Player cleared the table and gets a bonus point! 💥".yellow().bold().on_black());
+                                            player_chkobbas += 1;
+                                            play_sound(NICE_CHKOBBA_SOUND);
+                                        }
+                                    }
+                                }
+                                println!("{}","=======================================================".dimmed());
+                                current_turn = GameEntity::Cpu;
+                            }
+                            GameEntity::Cpu => {
+                                if !cpu_hand.is_empty() {
+                                    println!("{}","--- CPU TURN ---".yellow().bold());
+                                    
+                                    let (best_move_index, cpu_capture) = cpu::choose_best_move(&cpu_hand, &table, current_difficulty);
+                                    let cpu_dropped_card = cpu_hand.remove(best_move_index);
+                                    println!("CPU decides to play: {}", cpu_dropped_card.format_card());
+                                    
+                                    let cpu_indices = cpu_capture.map(|cap| cap.to_indices());
+                                    let (captured, _)= process_turn(cpu_dropped_card, &mut table, &mut cpu_won_cards, "CPU", false, cpu_indices);
+                                    if captured {
+                                        last_capture = Some(GameEntity::Cpu);
+                                        play_random_capture_sound(&mut rng);
+                                        if table.is_empty() {
+                                            println!("{}", "💥 Chkobba! CPU cleared the table and gets a bonus point! 💥".yellow().bold().on_black());
+                                            cpu_chkobbas += 1;
+                                            play_sound(TABLE_SLAM_SOUND);
+                                        }
+                                    }
+                                }
+                                println!("{}","=======================================================".dimmed());
+                                current_turn = GameEntity::Player;
+                            }
+                        }
+
+                        if player_hand.is_empty() && cpu_hand.is_empty() {
+                            round_over = true;
+                            println!("\nBoth players are out of cards! Round Over!");
+                        }
+                    }
+
+                    if deck.is_empty() {
+                        if !table.is_empty() {
+                            println!("\n🧹 --- FINAL TABLE SWEEP ---");
+                            println!("The remaining {} card(s) on the table go to the last capturer!", table.len());
+                            play_sound(SWEEP_SOUND);
+
+                            match last_capture {
+                                Some(GameEntity::Player) => {
+                                    println!("{} gets the final sweep!", "Player".green().bold());
+                                    player_won_cards.append(&mut table);
+                                }
+                                Some(GameEntity::Cpu) => {
+                                    println!("{} gets the final sweep!", "CPU".red().bold());
+                                    cpu_won_cards.append(&mut table);
+                                }
+                                None => {
+                                    println!("{}", "No one made a single capture all game! The remaining cards are discarded.".dimmed());
+                                }
+                            }
+                        }
+
+                        let player_stats = calculate_pile_stats(&player_won_cards);
+                        let cpu_stats = calculate_pile_stats(&cpu_won_cards);
+
+                        let mut player_final_score = player_chkobbas;
+                        let mut cpu_final_score = cpu_chkobbas;
+
+                        println!("{}","\n=============================".red());
+                        println!("{}","    FINAL CHKOBBA SCOREBOARD  ".white().on_red().bold());
+                        println!("{}","=============================".red());
+
+                        if player_stats.total_cards > cpu_stats.total_cards {
+                            player_final_score += 1;
+                            let text = format!("🃏 Kārṭa: +1 Point to Player ({})", player_stats.total_cards).green().bold().to_string();
+                            println!("{}", text);
+                        } else if cpu_stats.total_cards > player_stats.total_cards {
+                            cpu_final_score += 1;
+                            let text = format!("🃏 Kārṭa: +1 Point to CPU ({})", cpu_stats.total_cards).red().bold().to_string();
+                            println!("{}", text);
+                        } else {
+                            println!("{}", "🃏 Kārṭa: Tie at 20-20! (0 points awarded)".dimmed());
+                        }
+
+                        if player_stats.diamond_count > cpu_stats.diamond_count {
+                            player_final_score += 1;
+                            let text = format!("♦️ Dīnārī: +1 Point to Player ({})", player_stats.diamond_count).green().bold().to_string();
+                            println!("{}", text);
+                        } else if cpu_stats.diamond_count > player_stats.diamond_count {
+                            cpu_final_score += 1;
+                            let text = format!("♦️ Dīnārī: +1 Point to CPU ({})", cpu_stats.diamond_count).red().bold().to_string();
+                            println!("{}", text);
+                        } else {
+                            println!("{}", "♦️ Dīnārī: Tie at 5-5! (0 points awarded)".dimmed());
+                        }
+
+                        if player_stats.has_haya {
+                            player_final_score += 1;
+                            let text = format!("✨ Sab‘a l-ḥayya (7♦️): +1 Point to Player!").green().bold().to_string();
+                            println!("{}", text);
+                        } else if cpu_stats.has_haya {
+                            cpu_final_score += 1;
+                            let text = format!("✨ Sab‘a l-ḥayya (7♦️): +1 Point to CPU!").red().bold().to_string();
+                            println!("{}", text);
+                        }
+
+                        if player_stats.sevens_count > cpu_stats.sevens_count {
+                            player_final_score += 1;
+                            let text = format!("🔥 Barmīla (Most 7s): +1 Point to Player ({})", player_stats.sevens_count).green().bold().to_string();
+                            println!("{}", text);
+                        } else if cpu_stats.sevens_count > player_stats.sevens_count {
+                            cpu_final_score += 1;
+                            let text = format!("🔥 Barmīla (Most 7s): +1 Point to CPU ({})", cpu_stats.sevens_count).red().bold().to_string();
+                            println!("{}", text);
+                        } else {
+                            if player_stats.sixes_count > cpu_stats.sixes_count {
+                                player_final_score += 1;
+                                let text = format!("🔥 Barmīla (Tie broken by Sixes): +1 Point to Player!").green().bold().to_string();
+                                println!("{}", text);
+                            } else if cpu_stats.sixes_count > player_stats.sixes_count {
+                                cpu_final_score += 1;
+                                let text = format!("🔥 Barmīla (Tie broken by Sixes): +1 Point to CPU!").red().bold().to_string();
+                                println!("{}", text);
+                            } else {
+                                println!("{}","🔥 Barmīla: Complete Tie! (0 points awarded)".dimmed());
+                            }
+                        }
+
+                        println!("-----------------------------");
+                        println!("Bonus Chkobbas during game: Player: {}, CPU: {}", player_chkobbas, cpu_chkobbas);
+                        println!("-----------------------------");
+                        println!("🏆 FINAL MATCH SCORE 🏆");
+
+                        if player_final_score > cpu_final_score {
+                            let p_block = format!(" PLAYER: {} Points ", player_final_score).green().bold().on_white().to_string();
+                            let c_block = format!("CPU: {} Points", cpu_final_score).dimmed().to_string();
+                            game_stats.player_wins += 1;
+                            player_match_wins += 1;
+                            play_sound(VICTORY_SOUND);
+                            println!("{} | {}", p_block, c_block);
+                        } else if cpu_final_score > player_final_score {
+                            let p_block = format!("PLAYER: {} Points", player_final_score).dimmed().to_string();
+                            let c_block = format!(" CPU: {} Points ", cpu_final_score).red().bold().on_white().to_string();
+                            game_stats.cpu_wins += 1;
+                            cpu_match_wins += 1;
+                            play_sound(LOSS_SOUND);
+                            println!("{} | {}", p_block, c_block);
+                        } else {
+                            let p_block = format!("PLAYER: {} Points", player_final_score).yellow().to_string();
+                            let c_block = format!("CPU: {} Points", cpu_final_score).yellow().to_string();
+                            println!("{} | {}", p_block, c_block);
+                        }
+
+                        game_stats.total_games += 1;
+                        total_matches_played += 1;
+                        current_dealer = if current_dealer == GameEntity::Player {
+                            GameEntity::Cpu
+                        } else {
+                            GameEntity::Player
+                        };
+
+                        println!("=============================");
+                        println!("Deck is empty! Game Over!");
+
+                        if let Err(e) = save_stats(&game_stats) {
+                            eprintln!("Warning: Failed to save stats to disk: {}", e);
+                        } else {
+                            println!("{}", "💾 Historical leaderboard updated securely! 💾".dimmed());
+                        }
+
+                        game_over = true;
+                    }
                 }
-                println!("{}","=======================================================".dimmed());
-                // 🏁 Pass baton to Player
-                current_turn = GameEntity::Player;
-            }
-        }
 
-        // --- CHECK TURN-END CONDITIONS ---
-        if player_hand.is_empty() && cpu_hand.is_empty() {
-            round_over = true;
-            println!("\nBoth players are out of cards! Round Over!");
-        }
-    }
-    /*------------------ End of game Loop ------------------ */
-    if deck.is_empty() {
-        // Check if there are actually any cards left stranded in the center for FINAL SWEEP
-        if !table.is_empty() {
-            println!("\n🧹 --- FINAL TABLE SWEEP ---");
-            println!("The remaining {} card(s) on the table go to the last capturer!", table.len());
-            play_sound(SWEEP_SOUND);
+                loop {
+                    println!("\n🔄 Do you want to play another match? (y/n)");
+                    let mut response = String::new();
+                    std::io::stdin().read_line(&mut response).unwrap();
+                    let trimmed = response.trim().to_lowercase();
 
-            match last_capture {
-                Some(GameEntity::Player) => {
-                    println!("{} gets the final sweep!", "Player".green().bold());
-                    // Append all remaining table cards into the player's won pile
-                    player_won_cards.append(&mut table);
-                }
-                Some(GameEntity::Cpu) => {
-                    println!("{} gets the final sweep!", "CPU".red().bold());
-                    // Append all remaining table cards into the CPU's won pile
-                    cpu_won_cards.append(&mut table);
-                }
-                None => {
-                    println!("{}", "No one made a single capture all game! The remaining cards are discarded.".dimmed());
+                    if trimmed == "y" {
+                        println!("\nShuffling the deck for a new match... Let's go! 🃏");
+                        break; 
+                    } else if trimmed == "n" {
+                        println!("\nThanks for playing Chkobba! See you next time! 👋✨");
+                        keep_playing = false; 
+                        break; 
+                    } else {
+                        println!("❌ Invalid input. Please enter exactly 'y' or 'n'.");
+                    }
                 }
             }
-        }
 
-        /* Winning condition */
-        let player_stats = calculate_pile_stats(&player_won_cards);
-        let cpu_stats = calculate_pile_stats(&cpu_won_cards);
-
-        let mut player_final_score = player_chkobbas;
-        let mut cpu_final_score = cpu_chkobbas;
-
-        println!("{}","\n=============================".red());
-        println!("{}","    FINAL CHKOBBA SCOREBOARD  ".white().on_red().bold());
-        println!("{}","=============================".red());
-
-        if player_stats.total_cards > cpu_stats.total_cards {
-            player_final_score += 1;
-            // 1. Format the string with the variable first, 2. Paint it, 3. Turn to string!
-            let text = format!("🃏 Kārṭa: +1 Point to Player ({})", player_stats.total_cards).green().bold().to_string();
-            println!("{}", text);
-        } else if cpu_stats.total_cards > player_stats.total_cards {
-            cpu_final_score += 1;
-            let text = format!("🃏 Kārṭa: +1 Point to CPU ({})", cpu_stats.total_cards).red().bold().to_string();
-            println!("{}", text);
-        } else {
-            println!("{}", "🃏 Kārṭa: Tie at 20-20! (0 points awarded)".dimmed());
-        }
-
-        // 2. Dīnārī (Most Diamonds - 1 Point)
-        if player_stats.diamond_count > cpu_stats.diamond_count {
-            player_final_score += 1;
-            let text = format!("♦️ Dīnārī: +1 Point to Player ({})", player_stats.diamond_count).green().bold().to_string();
-            println!("{}", text);
-        } else if cpu_stats.diamond_count > player_stats.diamond_count {
-            cpu_final_score += 1;
-            let text = format!("♦️ Dīnārī: +1 Point to CPU ({})", cpu_stats.diamond_count).red().bold().to_string();
-            println!("{}", text);
-        } else {
-            println!("{}", "♦️ Dīnārī: Tie at 5-5! (0 points awarded)".dimmed());
-        }
-
-        // 3. Sab‘a l-ḥayya (7 of Diamonds - 1 Point)
-        if player_stats.has_haya {
-            player_final_score += 1;
-            let text = format!("✨ Sab‘a l-ḥayya (7♦️): +1 Point to Player!").green().bold().to_string();
-            println!("{}", text);
-        } else if cpu_stats.has_haya {
-            cpu_final_score += 1;
-            let text = format!("✨ Sab‘a l-ḥayya (7♦️): +1 Point to CPU!").red().bold().to_string();
-            println!("{}", text);
-        }
-
-        // 4. Barmīla (The Prime / Most Sevens - 1 Point)
-        if player_stats.sevens_count > cpu_stats.sevens_count {
-            player_final_score += 1;
-            let text = format!("🔥 Barmīla (Most 7s): +1 Point to Player ({})", player_stats.sevens_count).green().bold().to_string();
-            println!("{}", text);
-        } else if cpu_stats.sevens_count > player_stats.sevens_count {
-            cpu_final_score += 1;
-            let text = format!("🔥 Barmīla (Most 7s): +1 Point to CPU ({})", cpu_stats.sevens_count).red().bold().to_string();
-            println!("{}", text);
-        } else {
-            // Tie-breaker: Check 6s if 7s are equal
-            if player_stats.sixes_count > cpu_stats.sixes_count {
-                player_final_score += 1;
-                let text = format!("🔥 Barmīla (Tie broken by Sixes): +1 Point to Player!").green().bold().to_string();
-                println!("{}", text);
-            } else if cpu_stats.sixes_count > player_stats.sixes_count {
-                cpu_final_score += 1;
-                let text = format!("🔥 Barmīla (Tie broken by Sixes): +1 Point to CPU!").red().bold().to_string();
-                println!("{}", text);
+            // Session Overview (displayed after user exits the match loop)
+            println!("\n{}", "=================================".yellow().bold());
+            println!("{}", "       SESSION OVERVIEW          ".white().on_yellow().bold());
+            println!("{}", "=================================".yellow().bold());
+            println!("Total Matches Played: {}", total_matches_played);
+            println!("🏆 Player Match Victories: {}", player_match_wins.to_string().green().bold());
+            println!("🤖 CPU Match Victories:    {}", cpu_match_wins.to_string().red().bold());
+            
+            if player_match_wins > cpu_match_wins {
+                println!("\n👑 Final Verdict: You dominated the CPU today! Great games!");
+            } else if cpu_match_wins > player_match_wins {
+                println!("\n🦾 Final Verdict: The machine won this round. Better luck next time!");
             } else {
-                println!("{}","🔥 Barmīla: Complete Tie! (0 points awarded)".dimmed());
+                println!("\n🤝 Final Verdict: A perfect stalemate! An honorable draw.");
+            }
+            println!("=================================\n");
+        }
+        ui::GameMode::MultiplayerLan => {
+            let lan_choice = ui::show_lan_menu();
+
+            match lan_choice {
+                ui::LanChoice::HostGame => {
+                    multiplayer::run_host_server();
+                }
+                ui::LanChoice::JoinGame => {
+                    multiplayer::run_client_connect();
+                }
+                ui::LanChoice::Back => {
+                    println!("Returning to main menu...");
+                }
             }
         }
-
-    // --- THE GRAND FINALE ---
-            println!("-----------------------------");
-            println!("Bonus Chkobbas during game: Player: {}, CPU: {}", player_chkobbas, cpu_chkobbas);
-            println!("-----------------------------");
-            println!("🏆 FINAL MATCH SCORE 🏆");
-
-            if player_final_score > cpu_final_score {
-                // Player won! Color player block, dim cpu block
-                let p_block = format!(" PLAYER: {} Points ", player_final_score).green().bold().on_white().to_string();
-                let c_block = format!("CPU: {} Points", cpu_final_score).dimmed().to_string();
-                game_stats.player_wins += 1;
-                player_match_wins += 1;
-                play_sound(VICTORY_SOUND);
-                println!("{} | {}", p_block, c_block);
-                
-            } else if cpu_final_score > player_final_score {
-                // CPU won! Dim player block, color cpu block
-                let p_block = format!("PLAYER: {} Points", player_final_score).dimmed().to_string();
-                let c_block = format!(" CPU: {} Points ", cpu_final_score).red().bold().on_white().to_string();
-                game_stats.cpu_wins += 1;
-                cpu_match_wins += 1;
-                play_sound(LOSS_SOUND);
-                println!("{} | {}", p_block, c_block);
-                
-            } else {
-                // It's a draw: Both get a subtle yellow style
-                let p_block = format!("PLAYER: {} Points", player_final_score).yellow().to_string();
-                let c_block = format!("CPU: {} Points", cpu_final_score).yellow().to_string();
-                println!("{} | {}", p_block, c_block);
-            }
-
-            game_stats.total_games += 1;
-            total_matches_played += 1;
-            current_dealer = if current_dealer == GameEntity::Player {
-                GameEntity::Cpu
-            } else {
-                GameEntity::Player
-            };
-
-            println!("=============================");
-            println!("Deck is empty! Game Over!");
-
-            // Save the updated stats to the JSON file
-            if let Err(e) = save_stats(&game_stats) {
-                eprintln!("Warning: Failed to save stats to disk: {}", e);
-            } else {
-                println!("{}", "💾 Historical leaderboard updated securely! 💾".dimmed());
-            }
-
-        game_over = true;
-    }
-    
-    }
-    // Asking the player if they want to play again after the game loop ends
-    loop {
-        println!("\n🔄 Do you want to play another match? (y/n)");
-        let mut response = String::new();
-        std::io::stdin().read_line(&mut response).unwrap();
-        let trimmed = response.trim().to_lowercase();
-
-        if trimmed == "y" {
-            println!("\nShuffling the deck for a new match... Let's go! 🃏");
-            break; // Breaks this prompt loop, lets the master loop restart fresh!
-        } else if trimmed == "n" {
-            println!("\nThanks for playing Chkobba! See you next time! 👋✨");
-            keep_playing = false; // Tells the master loop to exit completely
-            break; 
-        } else {
-            println!("❌ Invalid input. Please enter exactly 'y' or 'n'.");
+        ui::GameMode::Quit => {
+            println!("\nGoodbye!");
+            std::process::exit(0);
         }
     }
-    }
-    // 📊 THE GRAND SESSION OVERVIEW 📊
-    // This runs completely outside the loop, right before the program exits!
-    println!("\n{}", "=================================".yellow().bold());
-    println!("{}", "       SESSION OVERVIEW          ".white().on_yellow().bold());
-    println!("{}", "=================================".yellow().bold());
-    println!("Total Matches Played: {}", total_matches_played);
-    println!("🏆 Player Match Victories: {}", player_match_wins.to_string().green().bold());
-    println!("🤖 CPU Match Victories:    {}", cpu_match_wins.to_string().red().bold());
-    
-    // Quick custom flavor text based on performance!
-    if player_match_wins > cpu_match_wins {
-        println!("\n👑 Final Verdict: You dominated the CPU today! Great games!");
-    } else if cpu_match_wins > player_match_wins {
-        println!("\n🦾 Final Verdict: The machine won this round. Better luck next time!");
-    } else {
-        println!("\n🤝 Final Verdict: A perfect stalemate! An honorable draw.");
-    }
-    println!("=================================\n");
 }

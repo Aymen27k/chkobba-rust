@@ -16,9 +16,10 @@ pub fn select_item_with_arrows<T>(
     let mut selected_index = 0;
 
     enable_raw_mode().unwrap();
+    // Prevent long menu rows from wrapping onto a second line during redraws
+    print!("\x1b[?7l");
 
     let result = loop {
-        // Print dynamic prompt (evaluated every render frame)
         print!("\r{} ", get_prompt());
 
         for (i, item) in options.iter().enumerate() {
@@ -30,8 +31,8 @@ pub fn select_item_with_arrows<T>(
             }
         }
 
-        // Clear trailing characters from line length shifts
-        print!("\x1B[K");
+        // Clear any leftover characters from previous wider renders
+        print!("\x1b[K");
         io::stdout().flush().unwrap();
 
         if let Event::Key(key_event) = event::read().unwrap() {
@@ -51,7 +52,6 @@ pub fn select_item_with_arrows<T>(
                             selected_index = 0;
                         }
                     }
-                    // Handle mute globally for all arrow selectors!
                     KeyCode::Char('m') | KeyCode::Char('M') => {
                         crate::audio::toggle_mute();
                     }
@@ -59,6 +59,8 @@ pub fn select_item_with_arrows<T>(
                         break selected_index;
                     }
                     KeyCode::Esc => {
+                        print!("\x1b[?7h\r\n");
+                        io::stdout().flush().ok();
                         disable_raw_mode().unwrap();
                         std::process::exit(0);
                     }
@@ -68,8 +70,10 @@ pub fn select_item_with_arrows<T>(
         }
     };
 
+    // Restore normal line wrapping before leaving raw mode
+    print!("\x1b[?7h\r\n");
+    io::stdout().flush().unwrap();
     disable_raw_mode().unwrap();
-    println!();
     result
 }
 
@@ -113,4 +117,63 @@ pub fn select_capture_with_arrows(captures: &[Vec<usize>], table: &[Card], dropp
             format!("[ {} ]", combo_str)
         },
     )
+}
+
+// Main Menu UI
+// enum to represent your menu choices cleanly
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GameMode {
+    VsCpu,
+    MultiplayerLan,
+    Quit,
+}
+
+/// Main menu selector wrapper
+pub fn show_main_menu() -> GameMode {
+    let options = vec![
+        GameMode::VsCpu,
+        GameMode::MultiplayerLan,
+        GameMode::Quit,
+    ];
+
+    let selected_index = select_item_with_arrows(
+        &options,
+        || {
+            let mute_status = if crate::audio::is_muted() { " [MUTED 🔇]" } else { "" };
+            format!("Welcome to Chkobba! Select mode:{}", mute_status)
+        },
+        |mode| match mode {
+            GameMode::VsCpu => "🤖 Play vs CPU".to_string(),
+            GameMode::MultiplayerLan => "🌐 Multiplayer (LAN|BETA)".to_string(),
+            GameMode::Quit => "🚪 Quit".to_string(),
+        },
+    );
+
+    options[selected_index]
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LanChoice {
+    HostGame,
+    JoinGame,
+    Back,
+}
+// Multiplayer sub_Menu Choice
+pub fn show_lan_menu() -> LanChoice {
+    let options = vec![
+        LanChoice::HostGame,
+        LanChoice::JoinGame,
+        LanChoice::Back,
+    ];
+
+    let selected_index = select_item_with_arrows(
+        &options,
+        || "🌐 LAN Multiplayer Menu:".to_string(),
+        |choice| match choice {
+            LanChoice::HostGame => "📡 Host a Game (Wait for connection)".to_string(),
+            LanChoice::JoinGame => "🔌 Join a Game (Connect to IP)".to_string(),
+            LanChoice::Back => "⬅️ Back to Main Menu".to_string(),
+        },
+    );
+
+    options[selected_index]
 }
